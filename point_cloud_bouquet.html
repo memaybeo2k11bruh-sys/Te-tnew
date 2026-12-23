@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>PIN • Point Cloud Bouquet</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#0d0d14;color:#f7eefa;font-family:system-ui,-apple-system,sans-serif}
+canvas{display:block;width:100%;height:100%;touch-action:none}
+#ui{position:fixed;inset:0;pointer-events:none;padding:16px;display:flex;flex-direction:column;justify-content:space-between}
+.top{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.brand{font-size:12px;letter-spacing:.2em;text-transform:uppercase;color:#e8c8dc;text-shadow:0 0 14px #ed9fc866}
+.pill{font-size:11px;color:#d8c5d3;background:#ffffff10;border:1px solid #ffffff1c;border-radius:99px;padding:7px 10px;backdrop-filter:blur(8px)}
+.bottom{display:flex;justify-content:center;gap:9px;pointer-events:auto}
+button{border:1px solid #ffffff25;background:#211b28dd;color:#f8eaf2;border-radius:99px;padding:10px 15px;font:600 12px system-ui;backdrop-filter:blur(10px)}
+button:active{transform:scale(.97)}
+#hint{position:fixed;bottom:62px;left:0;right:0;text-align:center;font-size:11px;color:#b8aab9;pointer-events:none;opacity:.75}
+#error{position:fixed;left:16px;right:16px;top:50%;transform:translateY(-50%);text-align:center;color:#ffd9e9;font-size:14px;display:none}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="ui">
+ <div class="top"><div class="brand">✦ Petal / particles</div><div class="pill" id="count">Preparing the bouquet…</div></div>
+ <div class="bottom"><button id="bloom">Nở hoa</button><button id="pause">Tạm dừng</button><button id="reset">Góc nhìn</button></div>
+</div>
+<div id="hint">Kéo để xoay • Chụm / tách để zoom</div>
+<div id="error"></div>
+<script>
+(()=> {
+'use strict';
+const canvas=document.getElementById('c'), gl=canvas.getContext('webgl2',{antialias:true,alpha:false,powerPreference:'high-performance'});
+const error=document.getElementById('error');
+if(!gl){error.style.display='block';error.textContent='Trình duyệt này không hỗ trợ WebGL 2. Hãy mở bằng Safari mới nhất.';return;}
+const vs=`#version 300 es
+precision highp float;
+in vec3 aPos; in vec3 aColor; in float aSize;
+uniform mat4 uVP; uniform float uBloom;
+out vec3 vColor; out float vFade;
+void main(){
+ vec4 p=uVP*vec4(aPos,1.0);
+ gl_Position=p;
+ float depth=max(0.45,2.8-p.w*0.12);
+ gl_PointSize=clamp(aSize*depth,1.0,3.2);
+ vColor=aColor; vFade=smoothstep(-1.8,0.4,aPos.y)*uBloom;
+}`;
+const fs=`#version 300 es
+precision highp float;
+in vec3 vColor; in float vFade; out vec4 outColor;
+void main(){
+ vec2 q=gl_PointCoord-0.5; float d=length(q);
+ if(d>0.5) discard;
+ float edge=smoothstep(0.5,0.08,d);
+ float glow=exp(-d*d*17.0);
+ outColor=vec4(vColor*(0.76+0.48*glow),edge*(0.72+0.28*glow));
+}`;
+function shader(type,src){let s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw gl.getShaderInfoLog(s);return s;}
+let prog=gl.createProgram();gl.attachShader(prog,shader(gl.VERTEX_SHADER,vs));gl.attachShader(prog,shader(gl.FRAGMENT_SHADER,fs));gl.linkProgram(prog);
+if(!gl.getProgramParameter(prog,gl.LINK_STATUS)){error.style.display='block';error.textContent=gl.getProgramInfoLog(prog);return;}
+gl.useProgram(prog);
+const vpLoc=gl.getUniformLocation(prog,'uVP'), bloomLoc=gl.getUniformLocation(prog,'uBloom');
+let positions=[],colors=[],sizes=[];
+const rand=(()=>{let s=928371;return()=>{s=(s*1664525+1013904223)>>>0;return s/4294967296;};})();
+const R=(a,b)=>a+(b-a)*rand();
+function point(x,y,z,c,size=1.6){positions.push(x,y,z);colors.push(c[0],c[1],c[2]);sizes.push(size);}
+const palette={
+ pink:[1,.28,.57],light:[1,.64,.78],pale:[1,.83,.87],gold:[1,.72,.25],
+ white:[.96,.91,.91],green:[.18,.55,.31],darkgreen:[.08,.30,.19],yellow:[1,.84,.35]
+};
+function mix(a,b,t){return a.map((v,i)=>v+(b[i]-v)*t);}
+function jitter(c,k=.08){return c.map(v=>Math.max(0,Math.min(1,v+R(-k,k))));}
+function stem(x0,z0,x1,z1,topY,color=palette.green){
+ const n=170;
+ for(let i=0;i<n;i++){let t=i/n, y=.05+t*(topY-.05), bend=Math.sin(t*Math.PI)*.10;
+  let x=x0+(x1-x0)*t+bend, z=z0+(z1-z0)*t;
+  for(let j=0;j<5;j++)point(x+R(-.012,.012),y+R(-.012,.012),z+R(-.012,.012),jitter(color,.07),1.35);
+ }
+}
+function rose(cx,cy,cz,r,seed){
+ const colors=[palette.pink,palette.light,palette.pale,palette.gold,palette.white];
+ let base=colors[seed%colors.length], layers=5, per=1150;
+ // Tâm dày, các lớp cánh cuộn xoáy theo phương trình cực.
+ for(let i=0;i<per;i++){
+  let u=rand(), layer=Math.floor(rand()*layers), a=R(0,Math.PI*2);
+  let radial=Math.sqrt(u)*r, twist=a+layer*.82+radial*8.0;
+  let petal=Math.sin(twist*2.0+layer)*.5+.5;
+  let rr=radial*(.52+.48*petal);
+  let x=cx+Math.cos(twist)*rr, z=cz+Math.sin(twist)*rr;
+  let y=cy+.10*Math.sin(twist*2.0)+.07*Math.cos(radial/r*Math.PI)+R(-.025,.025);
+  let col=jitter(mix(base,palette.pale,Math.max(0,1-radial/r)*.25),.08);
+  point(x,y,z,col,1.45+rand()*.55);
+ }
+ // viền cánh xoắn mảnh
+ for(let i=0;i<450;i++){let t=i/450,a=t*Math.PI*2*3.2,rr=r*(.25+.72*t);
+  point(cx+Math.cos(a)*rr,cy+.09*Math.sin(a*2)+.04,cz+Math.sin(a)*rr,jitter(base,.06),1.5);}
+}
+function lily(cx,cy,cz,r,seed){
+ const col=[palette.pale,palette.light,palette.white,palette.pink][seed%4];
+ // Sáu cánh dài, mở theo góc; mỗi cánh có sống cong và bề rộng phình ở giữa.
+ for(let p=0;p<6;p++){
+  let ang=p*Math.PI/3+R(-.08,.08);
+  for(let i=0;i<1900;i++){
+   let t=rand(), across=R(-1,1), width=Math.pow(Math.sin(Math.PI*t),.72)*r*.34;
+   let radial=t*r*1.25, side=across*width;
+   let x=cx+Math.cos(ang)*radial-Math.sin(ang)*side;
+   let z=cz+Math.sin(ang)*radial+Math.cos(ang)*side;
+   let y=cy+.16*Math.sin(t*Math.PI)-.08*t+R(-.018,.018);
+   let c=mix(col,palette.pink,Math.max(0,Math.abs(across)-.45)*.22);
+   point(x,y,z,jitter(c,.07),1.5+rand()*.4);
+  }
+ }
+ for(let i=0;i<230;i++){let a=rand()*Math.PI*2,t=R(.02,.22);point(cx+Math.cos(a)*t,cy+.08,cz+Math.sin(a)*t,jitter(palette.gold,.06),1.8);}
+}
+function filler(cx,cy,cz,r){
+ for(let i=0;i<900;i++){let a=rand()*Math.PI*2,rr=Math.sqrt(rand())*r;
+  let x=cx+Math.cos(a)*rr,z=cz+Math.sin(a)*rr,y=cy+R(-.10,.10);
+  point(x,y,z,jitter(rand()>.5?palette.white:palette.yellow,.09),1.3);
+ }
+}
+// Lọ hình nón cụt: mặt bên và đáy được lấy mẫu theo tham số.
+for(let i=0;i<24000;i++){
+ let t=rand(),a=rand()*Math.PI*2,y=-1.15+t*.95,rad=.34+t*.28;
+ let x=Math.cos(a)*rad,z=Math.sin(a)*rad;
+ let shade=.82+.18*Math.cos(a+1.2);
+ point(x,y,z,jitter([1,.57,.72],.055).map(v=>v*shade),1.55);
+}
+for(let i=0;i<5000;i++){let a=rand()*Math.PI*2;point(.62*Math.cos(a),-1.15,.62*Math.sin(a),jitter([1,.76,.83],.04),1.8);}
+for(let i=0;i<3500;i++){let a=rand()*Math.PI*2,rr=R(.58,.64);point(rr*Math.cos(a),-.20+R(-.015,.015),rr*Math.sin(a),jitter([1,.78,.85],.04),1.6);}
+// Ruy băng trắng quấn quanh cổ lọ: hai dải cong giao nhau.
+for(let i=0;i<12000;i++){let t=rand()*Math.PI*2,side=rand()>.5?1:-1;
+ let x=.64*Math.cos(t),z=.64*Math.sin(t),y=-.30+side*.065*Math.sin(t*2)+R(-.018,.018);
+ point(x,y,z,jitter(palette.white,.08),1.55);
+}
+// Thân hoa cong, tỏa từ miệng lọ lên các cụm hoa.
+const flowers=[
+ [-.62,1.32,-.25,'rose',.34],[-.18,1.58,.10,'lily',.38],[.36,1.42,-.18,'rose',.35],
+ [.68,1.12,.12,'rose',.30],[-.72,.98,.20,'lily',.31],[.05,1.88,-.18,'rose',.36],
+ [.22,1.08,.42,'small',.22],[-.30,1.12,-.48,'small',.22],[.78,.88,-.25,'small',.20]
+];
+flowers.forEach((f,i)=>{let [x,y,z,type,r]=f;stem(R(-.10,.10),R(-.08,.08),x,z,y-.08);});
+flowers.forEach((f,i)=>{let [x,y,z,type,r]=f;if(type==='rose')rose(x,y,z,r,i);else if(type==='lily')lily(x,y,z,r,i);else filler(x,y,z,r);});
+// Lá nhỏ dọc thân
+for(let i=0;i<28;i++){let x=R(-.55,.55),z=R(-.45,.45),y=R(.12,.85),a=R(0,Math.PI*2);
+ for(let j=0;j<160;j++){let t=rand(),w=Math.sin(t*Math.PI)*.09;
+  point(x+Math.cos(a)*t*.23+Math.sin(a)*R(-w,w),y+t*.05,z+Math.sin(a)*t*.23+Math.cos(a)*R(-w,w),jitter(palette.green,.09),1.4);
+ }}
+// Chuyển thành buffer interleaved.
+const total=positions.length/3, data=new Float32Array(total*7);
+for(let i=0;i<total;i++){data.set(positions.slice(i*3,i*3+3),i*7);data.set(colors.slice(i*3,i*3+3),i*7+3);data[i*7+6]=sizes[i];}
+const vao=gl.createVertexArray(),buf=gl.createBuffer();gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.bufferData(gl.ARRAY_BUFFER,data,gl.STATIC_DRAW);
+const stride=7*4;gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,stride,0);
+gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,3,gl.FLOAT,false,stride,12);
+gl.enableVertexAttribArray(2);gl.vertexAttribPointer(2,1,gl.FLOAT,false,stride,24);
+document.getElementById('count').textContent=total.toLocaleString('en-US')+' particles';
+gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE);gl.disable(gl.DEPTH_TEST);
+function perspective(fovy,aspect,near,far){let f=1/Math.tan(fovy/2),o=new Float32Array(16);o[0]=f/aspect;o[5]=f;o[10]=(far+near)/(near-far);o[11]=-1;o[14]=(2*far*near)/(near-far);return o;}
+function lookAt(eye,center,up){let z=norm(sub(eye,center)),x=norm(cross(up,z)),y=cross(z,x),o=new Float32Array(16);
+ o[0]=x[0];o[1]=y[0];o[2]=z[0];o[4]=x[1];o[5]=y[1];o[6]=z[1];o[8]=x[2];o[9]=y[2];o[10]=z[2];
+ o[12]=-dot(x,eye);o[13]=-dot(y,eye);o[14]=-dot(z,eye);o[15]=1;return o;}
+function sub(a,b){return a.map((v,i)=>v-b[i]);}function dot(a,b){return a.reduce((s,v,i)=>s+v*b[i],0);}
+function cross(a,b){return [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];}
+function norm(a){let l=Math.hypot(...a)||1;return a.map(v=>v/l);}
+function mul(a,b){let o=new Float32Array(16);for(let c=0;c<4;c++)for(let r=0;r<4;r++)o[c*4+r]=a[r]*b[c*4]+a[4+r]*b[c*4+1]+a[8+r]*b[c*4+2]+a[12+r]*b[c*4+3];return o;}
+let angle=.25,zoom=4.7,drag=false,lastX=0,lastY=0,tilt=.52,paused=false,bloom=0;
+let start=performance.now(),last=0;
+function resize(){let dpr=Math.min(devicePixelRatio||1,1.5);canvas.width=Math.floor(innerWidth*dpr);canvas.height=Math.floor(innerHeight*dpr);gl.viewport(0,0,canvas.width,canvas.height);}
+addEventListener('resize',resize);resize();
+function draw(now){requestAnimationFrame(draw);let dt=Math.min(.05,(now-last)/1000||0);last=now;if(!paused)angle+=dt*.16;bloom=Math.min(1,bloom+dt*.24);
+ let aspect=canvas.width/canvas.height,eye=[Math.sin(angle)*zoom,Math.sin(tilt)*zoom,Math.cos(angle)*zoom];
+ let vp=mul(perspective(Math.PI/4,aspect,.1,30),lookAt(eye,[0,.15,0],[0,1,0]));
+ gl.clearColor(.045,.045,.065,1);gl.clear(gl.COLOR_BUFFER_BIT);gl.useProgram(prog);gl.uniformMatrix4fv(vpLoc,false,vp);gl.uniform1f(bloomLoc,bloom);
+ gl.bindVertexArray(vao);gl.drawArrays(gl.POINTS,0,total);
+}
+requestAnimationFrame(draw);
+canvas.addEventListener('pointerdown',e=>{drag=true;lastX=e.clientX;lastY=e.clientY;canvas.setPointerCapture(e.pointerId);});
+canvas.addEventListener('pointermove',e=>{if(!drag)return;angle-=(e.clientX-lastX)*.008;tilt=Math.max(.15,Math.min(1.15,tilt+(e.clientY-lastY)*.005));lastX=e.clientX;lastY=e.clientY;});
+canvas.addEventListener('pointerup',()=>drag=false);canvas.addEventListener('pointercancel',()=>drag=false);
+canvas.addEventListener('wheel',e=>{zoom=Math.max(3.2,Math.min(7,zoom+e.deltaY*.005));e.preventDefault();},{passive:false});
+let pinch=0;canvas.addEventListener('touchstart',e=>{if(e.touches.length===2)pinch=Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY);},{passive:true});
+canvas.addEventListener('touchmove',e=>{if(e.touches.length===2){let n=Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY);if(pinch)zoom=Math.max(3.2,Math.min(7,zoom+(pinch-n)*.012));pinch=n;}},{passive:true});
+document.getElementById('bloom').onclick=()=>{bloom=0;};
+document.getElementById('pause').onclick=e=>{paused=!paused;e.target.textContent=paused?'Tiếp tục':'Tạm dừng';};
+document.getElementById('reset').onclick=()=>{angle=.25;tilt=.52;zoom=4.7;};
+})();
+</script>
+</body>
+</html>
